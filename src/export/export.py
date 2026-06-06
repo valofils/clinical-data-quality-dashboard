@@ -1,0 +1,121 @@
+"""
+export.py — Export dashboard data to regulatory-ready PDF report
+"""
+
+import os
+import datetime
+import pandas as pd
+from reportlab.lib.pagesizes import A4
+from reportlab.lib import colors
+from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
+from reportlab.lib.units import cm
+from reportlab.platypus import (
+    SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle,
+    HRFlowable, PageBreak,
+)
+
+OUTPUT_DIR = "outputs"
+STATUS_COLORS = {
+    "RED":    colors.Color(0.84, 0.19, 0.15),
+    "AMBER":  colors.Color(0.96, 0.65, 0.14),
+    "GREEN":  colors.Color(0.18, 0.59, 0.18),
+}
+
+
+def _tbl(data, col_widths, status_col_idx=None, header_bg=None):
+    """Helper: styled Table with optional status column coloring."""
+    header_bg = header_bg or colors.HexColor("#2c3e50")
+    t = Table(data, colWidths=col_widths)
+    style = [
+        ("BACKGROUND",    (0, 0), (-1, 0), header_bg),
+        ("TEXTCOLOR",     (0, 0), (-1, 0), colors.white),
+        ("FONTNAME",      (0, 0), (-1, 0), "Helvetica-Bold"),
+        ("FONTSIZE",      (0, 0), (-1, -1), 8),
+        ("ALIGN",         (1, 0), (-1, -1), "CENTER"),
+        ("ROWBACKGROUNDS",(0, 1), (-1, -1), [colors.white, colors.HexColor("#f5f5f5")]),
+        ("GRID",          (0, 0), (-1, -1), 0.3, colors.grey),
+        ("VALIGN",        (0, 0), (-1, -1), "MIDDLE"),
+    ]
+    if status_col_idx is not None:
+        for i, row in enumerate(data[1:], start=1):
+            status = row[status_col_idx]
+            c = STATUS_COLORS.get(str(status), colors.white)
+            style += [
+                ("BACKGROUND", (status_col_idx, i), (status_col_idx, i), c),
+                ("TEXTCOLOR",  (status_col_idx, i), (status_col_idx, i), colors.white),
+                ("FONTNAME",   (status_col_idx, i), (status_col_idx, i), "Helvetica-Bold"),
+            ]
+    t.setStyle(TableStyle(style))
+    return t
+
+
+def export_pdf(
+    enroll_sum: pd.DataFrame,
+    query_sum: pd.DataFrame,
+    dev_sum: pd.DataFrame,
+    comp_sum: pd.DataFrame,
+    risk_df: pd.DataFrame,
+    path: str = None,
+) -> str:
+    os.makedirs(OUTPUT_DIR, exist_ok=True)
+    path = path or os.path.join(OUTPUT_DIR, "data_quality_report.pdf")
+    today = datetime.date.today().strftime("%d %b %Y")
+
+    doc = SimpleDocTemplate(path, pagesize=A4,
+                            leftMargin=1.8*cm, rightMargin=1.8*cm,
+                            topMargin=2*cm, bottomMargin=2*cm)
+    styles = getSampleStyleSheet()
+    h1 = ParagraphStyle("H1", parent=styles["Heading1"], fontSize=13, spaceAfter=4)
+    body = ParagraphStyle("Body", parent=styles["Normal"], fontSize=9, spaceAfter=4)
+
+    story = []
+    story.append(Paragraph("Clinical Data Quality Dashboard — Site Report", styles["Title"]))
+    story.append(Paragraph(f"Protocol: DRUG-A-Ph3-001 &nbsp; | &nbsp; Report Date: {today} &nbsp; | &nbsp; Sites: {len(risk_df)}", body))
+    story.append(HRFlowable(width="100%", thickness=1, color=colors.grey))
+    story.append(Spacer(1, 0.3*cm))
+
+    # --- Overall risk ---
+    story.append(Paragraph("1. Overall Site Risk Summary", h1))
+    cols = ["SITEID", "REGION", "ENROLL_STATUS", "QUERY_STATUS", "DEV_STATUS", "COMP_STATUS", "RISK_SCORE", "OVERALL"]
+    data = [cols] + risk_df[cols].values.tolist()
+    widths = [2.2, 1.6, 2.2, 2.2, 2.2, 2.2, 2.0, 1.8]
+    story.append(_tbl(data, [w*cm for w in widths], status_col_idx=7))
+    story.append(Spacer(1, 0.4*cm))
+    story.append(PageBreak())
+
+    # --- Enrollment ---
+    story.append(Paragraph("2. Enrollment & Retention", h1))
+    cols2 = ["SITEID", "REGION", "TARGET_N", "ENROLLED", "ACTIVE", "RETENTION_RATE", "PCT_TARGET", "STATUS"]
+    data2 = [cols2] + enroll_sum[cols2].values.tolist()
+    story.append(_tbl(data2, [w*cm for w in [2.2,1.6,1.8,1.8,1.6,2.2,2.2,1.6]], status_col_idx=7))
+    story.append(Spacer(1, 0.4*cm))
+
+    # --- Queries ---
+    story.append(Paragraph("3. Data Query Resolution", h1))
+    cols3 = ["SITEID", "REGION", "OPEN_QUERIES", "MEDIAN_DAYS_TO_RESOLVE", "QUERY_STATUS"]
+    data3 = [cols3] + query_sum[cols3].values.tolist()
+    story.append(_tbl(data3, [w*cm for w in [2.5,1.8,2.5,4.2,2.5]], status_col_idx=4))
+    story.append(Spacer(1, 0.4*cm))
+
+    # --- Deviations ---
+    story.append(Paragraph("4. Protocol Deviations", h1))
+    cols4 = ["SITEID", "TOTAL_DEVS", "MAJOR_DEVS", "DEV_STATUS"]
+    data4 = [cols4] + dev_sum[cols4].values.tolist()
+    story.append(_tbl(data4, [w*cm for w in [2.5,2.8,2.8,2.5]], status_col_idx=3))
+    story.append(Spacer(1, 0.4*cm))
+
+    # --- Visit compliance ---
+    story.append(Paragraph("5. Visit Compliance", h1))
+    cols5 = ["SITEID", "ON_TIME", "LATE", "MISSED", "COMPLIANCE_RATE", "COMP_STATUS"]
+    data5 = [cols5] + comp_sum[cols5].values.tolist()
+    story.append(_tbl(data5, [w*cm for w in [2.5,2,1.8,1.8,2.8,2.5]], status_col_idx=5))
+
+    story.append(Spacer(1, 0.5*cm))
+    story.append(HRFlowable(width="100%", thickness=0.5, color=colors.grey))
+    story.append(Paragraph(
+        f"Generated by clinical-data-quality-dashboard v1.0 | {today} | Confidential",
+        ParagraphStyle("Footer", parent=styles["Normal"], fontSize=7, textColor=colors.grey),
+    ))
+
+    doc.build(story)
+    return path
